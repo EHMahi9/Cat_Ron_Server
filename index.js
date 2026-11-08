@@ -97,19 +97,21 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Start server
-async function startServer() {
+// Start server immediately so Render detects port binding and passes health checks
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`🚀 BookNook Server running on port ${PORT} -> http://0.0.0.0:${PORT}`);
+});
+
+// Connect to MongoDB in background with resilient retry
+async function initDB() {
   try {
     await connectDB();
-    app.listen(PORT, () => {
-      console.log(`🚀 BookNook Server running on port ${PORT} -> http://localhost:${PORT}`);
-    });
   } catch (error) {
-    console.error("Failed to start BookNook server:", error);
-    process.exit(1);
+    console.error("Initial MongoDB connection attempt failed. Retrying in 5 seconds...", error.message);
+    setTimeout(initDB, 5000);
   }
 }
 
-startServer();
+initDB();
 
 export default app;
