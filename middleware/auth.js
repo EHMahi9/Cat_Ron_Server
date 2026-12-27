@@ -1,11 +1,27 @@
 import jwt from "jsonwebtoken";
 
-const JWT_SECRET = process.env.JWT_SECRET || "booknook_super_secure_jwt_secret_key_2026_b14_a8";
+// Read after dotenv initialization. Reject legacy tokens issued without a session.
+const issuer = "booknook:session-v1";
+
+function jwtSecret() {
+  const secret = process.env.JWT_SECRET;
+  if (!secret || secret.trim().length < 32) {
+    throw new Error("JWT_SECRET must contain at least 32 characters");
+  }
+  return secret;
+}
 
 /**
  * Middleware to verify JWT token in Authorization header
  */
 export function verifyToken(req, res, next) {
+  let secret;
+  try {
+    secret = jwtSecret();
+  } catch {
+    return res.status(500).json({ success: false, message: "JWT configuration error" });
+  }
+
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -18,7 +34,10 @@ export function verifyToken(req, res, next) {
   const token = authHeader.split(" ")[1];
 
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, secret, { issuer, algorithms: ["HS256"] });
+    if (typeof decoded.email !== "string" || !decoded.email.trim()) {
+      return res.status(403).json({ success: false, message: "Invalid token identity" });
+    }
     req.user = decoded;
     next();
   } catch (error) {
@@ -34,5 +53,5 @@ export function verifyToken(req, res, next) {
  * Generate a JWT token for authenticated users
  */
 export function generateToken(payload) {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: "7d" });
+  return jwt.sign(payload, jwtSecret(), { issuer, expiresIn: "7d" });
 }

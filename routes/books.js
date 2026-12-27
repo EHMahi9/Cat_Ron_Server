@@ -5,26 +5,36 @@ import { verifyToken } from "../middleware/auth.js";
 
 const router = Router();
 
+function boundedInteger(value, fallback, max) {
+  if (typeof value !== "string" || !/^[0-9]+$/.test(value)) return fallback;
+  return Math.max(1, Math.min(max, Number(value)));
+}
+
+function canManage(book, user) {
+  return user.role === "admin" || Boolean(book.userEmail && book.userEmail === user.email);
+}
+
 /**
  * GET /books - Retrieve books (Public)
- * Supports query params: sort, limit, category, search, email
+ * Supports query params: sort, limit, page, category, search, email
  */
 router.get("/", async (req, res) => {
   try {
     const db = getDB();
     const booksCollection = db.collection("books");
 
-    const { sort, limit, category, search, email } = req.query;
+    const { sort, limit, page, category, search, email } = req.query;
     const filter = {};
 
     if (category && category !== "All") {
       filter.category = category;
     }
 
-    if (search) {
+    if (typeof search === "string" && search) {
+      const literal = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       filter.$or = [
-        { title: { $regex: search, $options: "i" } },
-        { author: { $regex: search, $options: "i" } },
+        { title: { $regex: literal, $options: "i" } },
+        { author: { $regex: literal, $options: "i" } },
       ];
     }
 
@@ -45,9 +55,9 @@ router.get("/", async (req, res) => {
       cursor = cursor.sort({ title: -1 });
     }
 
-    if (limit) {
-      cursor = cursor.limit(parseInt(limit, 10));
-    }
+    const size = boundedInteger(limit, 100, 100);
+    const currentPage = boundedInteger(page, 1, 10000);
+    cursor = cursor.skip((currentPage - 1) * size).limit(size);
 
     const books = await cursor.toArray();
 
@@ -109,7 +119,7 @@ router.get("/:id", async (req, res) => {
  */
 router.post("/", verifyToken, async (req, res) => {
   try {
-    const { title, author, category, image, description, copies, userEmail, userName } = req.body;
+    const { title, author, category, image, description, copies } = req.body;
 
     if (!title || !author || !category || !image || !description) {
       return res.status(400).json({
@@ -126,8 +136,8 @@ router.post("/", verifyToken, async (req, res) => {
       });
     }
 
-    const email = userEmail || req.user.email;
-    const name = userName || req.user.name || "BookNook Member";
+    const email = req.user.email;
+    const name = req.user.name || "BookNook Member";
 
     const newBook = {
       title: title.trim(),
@@ -164,9 +174,9 @@ router.post("/", verifyToken, async (req, res) => {
 });
 
 /**
- * PATCH /books/:id - Update an existing book (Protected)
+ * PATCH/PUT /books/:id - Update an existing book (Protected)
  */
-router.patch("/:id", verifyToken, async (req, res) => {
+async function updateBook(req, res) {
   try {
     const { id } = req.params;
 
@@ -189,7 +199,7 @@ router.patch("/:id", verifyToken, async (req, res) => {
     }
 
     // Verify ownership: logged in user must match book creator
-    if (existingBook.userEmail && existingBook.userEmail !== req.user.email) {
+    if (!canManage(existingBook, req.user)) {
       return res.status(403).json({
         success: false,
         message: "Unauthorized: You can only edit books added by yourself.",
@@ -233,7 +243,10 @@ router.patch("/:id", verifyToken, async (req, res) => {
       error: error.message,
     });
   }
-});
+}
+
+router.patch("/:id", verifyToken, updateBook);
+router.put("/:id", verifyToken, updateBook);
 
 /**
  * DELETE /books/:id - Delete a book (Protected)
@@ -261,7 +274,7 @@ router.delete("/:id", verifyToken, async (req, res) => {
     }
 
     // Verify ownership
-    if (existingBook.userEmail && existingBook.userEmail !== req.user.email) {
+    if (!canManage(existingBook, req.user)) {
       return res.status(403).json({
         success: false,
         message: "Unauthorized: You can only delete books added by yourself.",

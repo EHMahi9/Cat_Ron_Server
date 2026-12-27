@@ -14,7 +14,7 @@ const router = Router();
  */
 router.post("/", verifyToken, async (req, res) => {
   try {
-    const { bookId, bookTitle, bookImage, userEmail, userName, returnDate } = req.body;
+    const { bookId, bookTitle, bookImage, returnDate } = req.body;
 
     if (!bookId) {
       return res.status(400).json({
@@ -30,8 +30,8 @@ router.post("/", verifyToken, async (req, res) => {
       });
     }
 
-    const email = userEmail || req.user.email;
-    const name = userName || req.user.name || "BookNook Member";
+    const email = req.user.email;
+    const name = req.user.name || "BookNook Member";
 
     const db = getDB();
     const booksCollection = db.collection("books");
@@ -46,15 +46,6 @@ router.post("/", verifyToken, async (req, res) => {
       });
     }
 
-    // 2. Check if copies are available
-    if (typeof book.copies === "number" && book.copies <= 0) {
-      return res.status(400).json({
-        success: false,
-        message: "This book currently has no available copies to borrow.",
-      });
-    }
-
-    // 3. Challenge: No Double Borrow
     // User cannot borrow the same book two times at the same time
     const existingBorrow = await borrowsCollection.findOne({
       bookId: bookId,
@@ -68,7 +59,7 @@ router.post("/", verifyToken, async (req, res) => {
       });
     }
 
-    // 4. Calculate dates
+    // Calculate dates
     const borrowDate = new Date();
     // Default return date is 14 days if not provided
     const dueDate = returnDate ? new Date(returnDate) : new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
@@ -87,13 +78,29 @@ router.post("/", verifyToken, async (req, res) => {
       createdAt: new Date(),
     };
 
-    const insertResult = await borrowsCollection.insertOne(borrowRecord);
-
-    // 5. Challenge: Decrease copies by 1 with $inc
-    await booksCollection.updateOne(
-      { _id: new ObjectId(bookId), copies: { $gt: 0 } },
+    const reservation = await booksCollection.updateOne(
+      { _id: book._id, copies: { $gt: 0 } },
       { $inc: { copies: -1 } }
     );
+    if (reservation.modifiedCount !== 1) {
+      return res.status(409).json({
+        success: false,
+        message: "This book currently has no available copies to borrow.",
+      });
+    }
+
+    let insertResult;
+    try {
+      insertResult = await borrowsCollection.insertOne(borrowRecord);
+      if (!insertResult.acknowledged) throw new Error("Borrow insert unacknowledged");
+    } catch (error) {
+      const restored = await booksCollection.updateOne(
+        { _id: book._id },
+        { $inc: { copies: 1 } }
+      );
+      if (restored.modifiedCount !== 1) throw new Error("Failed to restore book stock");
+      throw error;
+    }
 
     return res.status(201).json({
       success: true,
